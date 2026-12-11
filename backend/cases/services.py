@@ -2,19 +2,11 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from organizations.models import Organization, OrganizationMembership, OrganizationMembershipRole
-from routing.services import route_service_request
+from routing.services import prepare_prediction, route_service_request
 
 from .models import RequestStatusHistory, ServiceRequest
 
-# Submission Function
-@transaction.atomic
-def submit_service_request(
-    *,
-    organization: Organization,
-    requester: OrganizationMembership,
-    title: str,
-    description: str,
-) -> ServiceRequest:
+def _validate_requester(organization, requester):
     if not organization.is_active:
         raise ValidationError({
             "organization": "The organization is inactive."
@@ -45,7 +37,27 @@ def submit_service_request(
                 )
             }
         )
-    
+
+
+def submit_service_request(
+    *, organization: Organization, requester: OrganizationMembership,
+    title: str, description: str,
+) -> ServiceRequest:
+    _validate_requester(organization, requester)
+    title, description = title.strip(), description.strip()
+    # Validate text and ownership before sending anything to another service.
+    ServiceRequest(organization=organization, requester=requester,
+                   title=title, description=description).full_clean()
+    prediction = prepare_prediction(organization, title, description)
+    return _save_submission(organization, requester, title, description, prediction)
+
+
+@transaction.atomic
+def _save_submission(organization, requester, title, description, prediction):
+    # Membership or organization activation may change while HTTP is in flight.
+    organization.refresh_from_db()
+    requester.refresh_from_db()
+    _validate_requester(organization, requester)
     # Create submitted request
     request = ServiceRequest(
         organization=organization,
@@ -71,4 +83,4 @@ def submit_service_request(
     submitted_event.full_clean()
     submitted_event.save()
 
-    return route_service_request(request)
+    return route_service_request(request, prediction=prediction)

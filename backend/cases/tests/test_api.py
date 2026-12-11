@@ -1,9 +1,11 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -447,3 +449,91 @@ class ServiceRequestCreateAPITests(TestCase):
         self.assertNotEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         self.assertFalse(ServiceRequest.objects.exists())
         self.assertFalse(RequestStatusHistory.objects.exists())
+
+class MyRequestsAPITests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.organization = Organization.objects.create(name="College", slug="college")
+        cls.other_organization = Organization.objects.create(name="Other", slug="other")
+        cls.user = get_user_model().objects.create_user(username="requester")
+        cls.other_user = get_user_model().objects.create_user(username="other.requester")
+        cls.member = OrganizationMembership.objects.create(
+            organization=cls.organization, user=cls.user,
+        )
+        cls.other_member = OrganizationMembership.objects.create(
+            organization=cls.organization, user=cls.other_user,
+        )
+        cls.second_organization_member = OrganizationMembership.objects.create(
+            organization=cls.other_organization, user=cls.user,
+        )
+        for membership in (cls.member, cls.other_member, cls.second_organization_member):
+            OrganizationMembershipRole.objects.create(
+                membership=membership, role=OrganizationMembershipRole.Role.REQUESTER,
+            )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse(
+            "cases:service-request-create",
+            kwargs={"organization_slug": self.organization.slug},
+        )
+
+    def create_request(self, membership, title):
+        return ServiceRequest.objects.create(
+            organization=membership.organization,
+            requester=membership,
+            title=title,
+            description="Please help with this request.",
+        )
+
+    def test_lists_only_own_requests_in_selected_organization_newest_first(self):
+        newest = self.create_request(self.member, "Newest request")
+        oldest = self.create_request(self.member, "Oldest request")
+        middle = self.create_request(self.member, "Middle request")
+        other_user_request = self.create_request(self.other_member, "Another user's request")
+        other_organization_request = self.create_request(
+            self.second_organization_member, "Request in another organization",
+        )
+        # Deliberately differ from insertion order to exercise submitted_at ordering.
+        now = timezone.now()
+        for request, age in ((newest, 0), (middle, 1), (oldest, 2)):
+            ServiceRequest.objects.filter(pk=request.pk).update(
+                submitted_at=now - timedelta(days=age),
+            )
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        references = [item["reference"] for item in response.data]
+        self.assertEqual(
+            references,
+            [str(request.reference) for request in (newest, middle, oldest)],
+        )
+        self.assertNotIn(str(other_user_request.reference), references)
+        self.assertNotIn(str(other_organization_request.reference), references)
+
+    def test_user_without_membership_is_forbidden(self):
+        user = get_user_model().objects.create_user(username="non.member")
+        self.client.force_authenticate(user=user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_inactive_membership_is_forbidden(self):
+        self.member.is_active = False
+        self.member.save(update_fields=["is_active"])
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_active_member_without_requests_receives_empty_list(self):
+        self.create_request(self.other_member, "Another user's request")
+        self.create_request(self.second_organization_member, "Request elsewhere")
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, [])

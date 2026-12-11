@@ -134,3 +134,11 @@ CSRF_TRUSTED_ORIGINS = env.list(
     "CSRF_TRUSTED_ORIGINS",
     default=["http://localhost:5173"],
 )
+
+# Explicit per-organization label-to-service/team mappings.
+# An absent organization retains weighted keyword routing.
+ROUTING_ML_CONFIG = env.json("ROUTING_ML_CONFIG", default={})
+
+ROUTING_SERVICE_URL = env("ROUTING_SERVICE_URL", default="http://127.0.0.1:8001")
+ROUTING_SERVICE_TOKEN = env("ROUTING_SERVICE_TOKEN", default="")
+ROUTING_SERVICE_TIMEOUT_SECONDS = env.float("ROUTING_SERVICE_TIMEOUT_SECONDS", default=2.0)

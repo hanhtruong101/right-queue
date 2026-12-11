@@ -27,7 +27,7 @@ class RoutingDecision:
     team_id: int | None
     status: str
     rule_id: int | None
-    score: int
+    score: float
     reason: str
 
 

@@ -1,6 +1,7 @@
 import os
+import random
+from locust import HttpUser, between, task, tag
 
-from locust import HttpUser, between, task
 
 
 class RightQueueRequester(HttpUser):
@@ -126,3 +127,58 @@ class RightQueueRequester(HttpUser):
                 response.failure(
                     "The service catalogue did not return a JSON list."
                 )
+    @tag("routing")
+    @task
+    def submit_request(self):
+        title, description = random.choice([
+            (
+                "Wi-Fi connection problem",
+                "My laptop cannot connect to the campus Wi-Fi at R10.",
+            ),
+            (
+                "Enrolment documents at TQ",
+                "I use the TQ desk and need help with enrolment paperwork.",
+            ),
+            (
+                "Study administration at R10",
+                "I use the R10 desk and have a question about tuition fees.",
+            ),
+            (
+                "Help planning my studies",
+                "I struggle with procrastination and need personal support.",
+            ),
+            (
+                "Not sure who to ask",
+                "I need help but cannot explain the problem yet.",
+            ),
+        ])
+
+        with self.client.post(
+            f"/api/organizations/{self.organization_slug}/requests/",
+            json={"title": title, "description": description},
+            headers={"X-CSRFToken": self.csrf_token},
+            name="POST /requests/ — submission and routing",
+            catch_response=True,
+        ) as response:
+            if response.status_code != 201:
+                response.failure(f"Expected 201, got {response.status_code}")
+                return
+
+            try:
+                data = response.json()
+            except ValueError:
+                response.failure("Response is not valid JSON")
+                return
+
+            status = data.get("current_status")
+            service = data.get("service")
+            team = data.get("assigned_team")
+
+            if status == "QUEUED":
+                if service is None or team is None:
+                    response.failure("Queued request has no service or team")
+            elif status == "PENDING_TRIAGE":
+                if service is not None or team is not None:
+                    response.failure("Triage request has an assigned destination")
+            else:
+                response.failure(f"Unexpected routing status: {status}")

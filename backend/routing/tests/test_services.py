@@ -1,13 +1,14 @@
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from cases.models import RequestStatusHistory, ServiceRequest
 from cases.services import submit_service_request
 from organizations.models import Organization, OrganizationMembership, OrganizationMembershipRole
 from routing.models import RoutingKeyword, RoutingRule
-from routing.services import _candidates
+from routing.services import _candidates, route_service_request
 from service_catalogue.models import Service, ServiceTeam
 
 
@@ -83,3 +84,26 @@ class SubmissionRoutingTests(TestCase):
                 self.submit()
         self.assertFalse(ServiceRequest.objects.exists())
         self.assertFalse(RequestStatusHistory.objects.exists())
+
+    def test_rerouting_queued_request_is_rejected_without_changes(self):
+        request = self.submit()
+        self.assertEqual(request.current_status, ServiceRequest.Status.QUEUED)
+        self.assertEqual(request.assigned_team, self.team)
+        original_status = request.current_status
+        original_team_id = request.assigned_team_id
+        original_service_id = request.service_id
+        original_history = list(request.status_history.values())
+        self.assertEqual(len(original_history), 2)
+
+        with self.assertRaisesMessage(
+            ValidationError, "Initial routing requires a submitted request.",
+        ):
+            route_service_request(request)
+
+        self.assertEqual(request.current_status, original_status)
+        self.assertEqual(request.assigned_team_id, original_team_id)
+        request.refresh_from_db()
+        self.assertEqual(request.current_status, original_status)
+        self.assertEqual(request.assigned_team_id, original_team_id)
+        self.assertEqual(request.service_id, original_service_id)
+        self.assertEqual(list(request.status_history.values()), original_history)
