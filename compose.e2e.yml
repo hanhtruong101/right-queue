@@ -1,0 +1,83 @@
+name: rightqueue-e2e
+
+# One private loopback interface keeps the seed guard, cookies and API URLs
+# identical to local testing. No service publishes ports or needs host data.
+services:
+  db:
+    image: postgres:18
+    network_mode: none
+    environment:
+      POSTGRES_DB: rightqueue_e2e
+      POSTGRES_USER: e2e
+      POSTGRES_PASSWORD: disposable-e2e
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "e2e", "-d", "rightqueue_e2e"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ./backend
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      DATABASE_URL: postgresql://e2e:disposable-e2e@127.0.0.1:5432/rightqueue_e2e
+      CORS_ALLOWED_ORIGINS: http://localhost:8080
+      CSRF_TRUSTED_ORIGINS: http://localhost:8080
+      ROUTING_ML_CONFIG: '{}'
+      E2E_REQUESTER_PASSWORD: &test_password disposable-requester-e2e
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py migrate --noinput
+        python manage.py seed_e2e
+        exec gunicorn --config gunicorn.conf.py config.wsgi:application
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/auth/csrf/', timeout=2)"]
+      interval: 3s
+      timeout: 4s
+      retries: 40
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:8000/api
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  playwright:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.e2e
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    init: true
+    shm_size: 1gb
+    environment:
+      E2E_BASE_URL: http://localhost:8080
+      E2E_REQUESTER_PASSWORD: *test_password
+      PLAYWRIGHT_HTML_OPEN: never
+      PLAYWRIGHT_HTML_OUTPUT_DIR: /results/report
+    volumes:
+      - ./frontend/test-results/compose:/results

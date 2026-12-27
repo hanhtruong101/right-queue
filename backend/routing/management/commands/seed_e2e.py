@@ -5,6 +5,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
+from cases.models import ServiceRequest
 from organizations.models import Organization, OrganizationMembership, OrganizationMembershipRole
 from routing.engine import normalize_text, select_decision
 from routing.models import RoutingKeyword, RoutingRule
@@ -46,8 +47,9 @@ class Command(BaseCommand):
             org, _ = Organization.objects.update_or_create(
                 slug=ORG_SLUG, defaults={"name": "Fontys E2E", "is_active": True}
             )
-            self.seed_requester(org, password)
+            requester = self.seed_requester(org, password)
             self.seed_route(org)
+            self.seed_history(org, requester)
 
         self.stdout.write(self.style.SUCCESS("Ready: e2e_requester in fontys-e2e, Wi-Fi -> ISSD."))
 
@@ -60,12 +62,46 @@ class Command(BaseCommand):
             user.set_password(password)
         user.save(update_fields=["password", "is_active"])
 
+        return self.membership(org, user)
+
+    def membership(self, org, user):
         membership, _ = OrganizationMembership.objects.update_or_create(
             organization=org, user=user, defaults={"is_active": True}
         )
         OrganizationMembershipRole.objects.get_or_create(
             membership=membership, role=OrganizationMembershipRole.Role.REQUESTER
         )
+
+        return membership
+
+    def seed_history(self, org, requester):
+        second, _ = Organization.objects.update_or_create(
+            slug="campus-e2e", defaults={"name": "Campus E2E", "is_active": True}
+        )
+        restricted, _ = Organization.objects.update_or_create(
+            slug="restricted-e2e", defaults={"name": "Restricted E2E", "is_active": True}
+        )
+        if OrganizationMembership.objects.filter(
+            organization=restricted, user=requester.user, is_active=True
+        ).exists():
+            raise CommandError("The E2E requester must not have access to restricted-e2e.")
+
+        other, created = get_user_model().objects.get_or_create(username="e2e_other_requester")
+        if created:
+            other.set_unusable_password()
+            other.save(update_fields=["password"])
+        elif other.is_staff or other.is_superuser or other.has_usable_password():
+            raise CommandError("Cannot reuse an existing login as the history fixture.")
+
+        for member, title in (
+            (requester, "E2E Fontys personal ticket"),
+            (self.membership(org, other), "E2E Fontys private ticket"),
+            (self.membership(second, requester.user), "E2E Campus personal ticket"),
+        ):
+            ServiceRequest.objects.get_or_create(
+                organization=member.organization, requester=member, title=title,
+                defaults={"description": "Example request for history visibility checks."},
+            )
 
     def seed_route(self, org):
         team, _ = ServiceTeam.objects.update_or_create(

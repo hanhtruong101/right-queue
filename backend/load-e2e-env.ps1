@@ -1,6 +1,7 @@
 $envFile = Join-Path $PSScriptRoot '.env.e2e'
 
-$entries = @(Get-Content -LiteralPath $envFile -ErrorAction Stop |
+$lines = Get-Content -LiteralPath $envFile -ErrorAction Stop
+$entries = @($lines |
     Where-Object { $_ -match '^DATABASE_URL=' })
 
 if ($entries.Count -ne 1) {
@@ -16,7 +17,7 @@ if ($database.Scheme -notin @('postgres', 'postgresql') -or
     throw 'E2E requires the local rightqueue_e2e database.'
 }
 
-$passwordEntries = @(Get-Content -LiteralPath $envFile -ErrorAction Stop |
+$passwordEntries = @($lines |
     Where-Object { $_ -cmatch '^E2E_REQUESTER_PASSWORD=' })
 
 if ($passwordEntries.Count -ne 1 -or
