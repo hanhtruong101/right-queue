@@ -7,3 +7,5 @@ dist
 .env.*
 npm-debug.log*
 test-results
+
+coverage

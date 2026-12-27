@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   frontend:
-    name: Frontend lint, component tests and build
+    name: Frontend lint, unit and component tests and build
     runs-on: ubuntu-latest
 
     defaults:
@@ -36,8 +36,17 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Run component tests
-        run: npm run test:component
+      - name: Run unit and component tests with V8 coverage
+        id: components
+        run: npm run test:coverage
+
+      - name: Upload frontend coverage
+        if: always() && steps.components.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          retention-days: 7
 
       - name: Build
         run: npm run build
@@ -79,12 +88,12 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements*.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
       - name: Check Django configuration
         run: python manage.py check
@@ -92,8 +101,23 @@ jobs:
       - name: Check for missing migrations
         run: python manage.py makemigrations --check --dry-run
 
-      - name: Run tests
-        run: python manage.py test
+      - name: Run Django tests with branch coverage
+        id: django_tests
+        run: python -m coverage run manage.py test
+
+      - name: Report Django application coverage
+        if: always() && steps.django_tests.outcome != 'skipped'
+        run: |
+          python -m coverage report
+          python -m coverage html
+
+      - name: Upload backend coverage
+        if: always() && steps.django_tests.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: backend/htmlcov/
+          retention-days: 7
 
       - name: Build production container
         run: docker build --tag rightqueue-backend:${{ github.sha }} .

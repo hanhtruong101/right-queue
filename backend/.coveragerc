@@ -1,0 +1,18 @@
+[run]
+branch = True
+source =
+    accounts
+    cases
+    organizations
+    routing
+    service_catalogue
+omit =
+    */tests/*
+    */tests.py
+    */migrations/*
+
+[report]
+show_missing = True
+
+[html]
+directory = htmlcov

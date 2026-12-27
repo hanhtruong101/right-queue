@@ -30,3 +30,16 @@ it('shows a credentials error and lets the user sign in on a second attempt', as
   expect(login).toHaveBeenNthCalledWith(2, { username: requester.username, password: 'correct-password' })
   expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeVisible()
 })
+
+it('shows a connection error instead of blaming credentials when sign-in is unavailable', async () => {
+  vi.mocked(login).mockRejectedValueOnce(new ApiError(503, null))
+  const user = userEvent.setup()
+  renderPage(<SignInPage />, '/sign-in')
+  await user.type(await screen.findByRole('textbox', { name: 'Username' }), requester.username)
+  const password = screen.getByLabelText('Password')
+  await user.type(password, 'test-only')
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/check your connection/i)
+  expect(password).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+})

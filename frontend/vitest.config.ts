@@ -4,9 +4,34 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   plugins: [react()],
   test: {
-    environment: 'jsdom',
-    include: ['tests/component/**/*.test.{ts,tsx}'],
-    setupFiles: ['./tests/component/setup.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'component',
+          environment: 'jsdom',
+          include: ['tests/component/**/*.test.{ts,tsx}'],
+          setupFiles: ['./tests/component/setup.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'node',
+          include: ['tests/unit/**/*.test.ts'],
+          unstubGlobals: true,
+          unstubEnvs: true,
+        },
+      },
+    ],
     mockReset: true,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.d.ts', 'src/**/types.ts'],
+      reporter: ['text', 'html'],
+      reportOnFailure: true,
+    },
   },
 })
