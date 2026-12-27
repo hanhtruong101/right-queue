@@ -154,3 +154,24 @@ jobs:
       - name: Clean up the E2E environment
         if: always()
         run: docker compose down --volumes --remove-orphans
+
+  performance-smoke:
+    name: Locust performance smoke
+    needs: [frontend, backend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Exercise the API with one synthetic requester
+        shell: pwsh
+        run: ./performance/run-performance.ps1 -Test smoke -Dataset small
+
+      - name: Upload Locust reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locust-smoke
+          path: performance/results/
+          retention-days: 7
+          if-no-files-found: warn

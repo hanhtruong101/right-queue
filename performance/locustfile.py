@@ -1,134 +1,134 @@
+"""Single-process Locust workload for the seed_performance profiles."""
+
+import logging
 import os
 import random
-from locust import HttpUser, between, task, tag
+from collections import deque
 
+from locust import HttpUser, between, events, tag, task
+from locust.exception import StopTest, StopUser
+from locust.runners import LocalRunner
+
+
+# Organization count and accounts per organization from seed_performance.
+PROFILES = {"small": (1, 100), "medium": (5, 200), "large": (10, 500)}
+accounts = deque()
+
+
+@events.test_start.add_listener
+def prepare_accounts(environment, **kwargs):
+    profile = os.getenv("PERF_PROFILE", "small").strip().lower()
+    runner = environment.runner
+    if not isinstance(runner, LocalRunner):
+        environment.process_exit_code = 1
+        raise StopTest("Use a single Locust process to avoid duplicate accounts across workers.")
+    if profile not in PROFILES or not os.getenv("LOAD_TEST_PASSWORD", "").strip():
+        environment.process_exit_code = 1
+        raise StopTest("Set LOAD_TEST_PASSWORD and choose PERF_PROFILE small, medium or large.")
+
+    organizations, users = PROFILES[profile]
+    accounts.clear()
+    # Interleave organizations even when running only a few concurrent users.
+    for user in range(1, users + 1):
+        for org in range(1, organizations + 1):
+            slug = f"perf-{org:02d}"
+            accounts.append((slug, f"{slug}_{user:04d}"))
+    if runner.target_user_count > len(accounts):
+        environment.process_exit_code = 1
+        raise StopTest(f"{profile} supports at most {len(accounts)} distinct concurrent accounts.")
+    logging.info("Profile %s: %d accounts across %d organizations", profile, len(accounts), organizations)
 
 
 class RightQueueRequester(HttpUser):
     wait_time = between(1, 3)
+    account = None
 
     def on_start(self):
-        self.username = os.environ.get("LOAD_TEST_USERNAME")
-        self.password = os.environ.get("LOAD_TEST_PASSWORD")
-        self.organization_slug = os.environ.get(
-            "ORGANIZATION_SLUG",
-            "fontys",
-        )
-
-        if not self.username or not self.password:
-            raise RuntimeError(
-                "LOAD_TEST_USERNAME and LOAD_TEST_PASSWORD must be set."
-            )
-
-        csrf_token = self._get_csrf_token()
-
-        login_response = self.client.post(
+        if not accounts:
+            # Also guard against increasing the target mid-run in the web UI.
+            self.environment.process_exit_code = 1
+            raise StopUser("No free seeded accounts. Reduce concurrency or use a larger profile.")
+        self.account = accounts.popleft()
+        self.organization_slug, username = self.account
+        self.base_path = f"/api/organizations/{self.organization_slug}"
+        token = self._get_csrf_token()
+        with self.client.post(
             "/api/auth/login/",
-            json={
-                "username": self.username,
-                "password": self.password,
-            },
-            headers={
-                "X-CSRFToken": csrf_token,
-            },
+            json={"username": username, "password": os.environ["LOAD_TEST_PASSWORD"]},
+            headers={"X-CSRFToken": token},
             name="POST /api/auth/login/",
-        )
+            catch_response=True,
+        ) as response:
+            user = self._read_json(response, dict)
+            if user is None:
+                raise StopUser("Login failed. Check the seed profile and password.")
+            memberships = user.get("memberships")
+            if user.get("username") != username or not isinstance(memberships, list) or not any(
+                isinstance(m, dict) and m.get("organization_slug") == self.organization_slug
+                and "REQUESTER" in (m.get("roles") or [])
+                for m in memberships
+            ):
+                response.failure("Unexpected user or missing requester membership.")
+                raise StopUser("Invalid synthetic account.")
 
-        if login_response.status_code != 200:
-            raise RuntimeError(
-                "Performance-test login failed."
-            )
-
-        # Django rotates the CSRF token after a successful login.
+        # Django rotates the CSRF token during login.
         self.csrf_token = self._get_csrf_token()
+        # Guarantee endpoint coverage even in a short smoke run.
+        if os.getenv("PERF_SMOKE") == "1":
+            self.list_services()
+            self.submit_request()
+            self.list_my_requests()
+
+    def on_stop(self):
+        if self.account is not None:
+            accounts.append(self.account)
+            self.account = None
+
+    @staticmethod
+    def _read_json(response, expected_type, status=200):
+        if response.status_code != status:
+            response.failure(f"Expected HTTP {status}, received {response.status_code}.")
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            response.failure("Response is not valid JSON.")
+            return None
+        if not isinstance(data, expected_type):
+            response.failure(f"Expected a JSON {expected_type.__name__}.")
+            return None
+        return data
 
     def _get_csrf_token(self):
-        response = self.client.get(
-            "/api/auth/csrf/",
-            name="GET /api/auth/csrf/",
-        )
+        with self.client.get(
+            "/api/auth/csrf/", name="GET /api/auth/csrf/", catch_response=True,
+        ) as response:
+            data = self._read_json(response, dict)
+            if data is None:
+                raise StopUser("CSRF retrieval failed.")
+            if not data.get("csrf_token"):
+                response.failure("Missing CSRF token.")
+                raise StopUser("Missing CSRF token.")
+            return data["csrf_token"]
 
-        if response.status_code != 200:
-            raise RuntimeError(
-                "Could not retrieve a CSRF token."
-            )
-
-        try:
-            response_data = response.json()
-        except ValueError as error:
-            raise RuntimeError(
-                "The CSRF endpoint did not return valid JSON."
-            ) from error
-
-        csrf_token = response_data.get("csrf_token")
-
-        if not csrf_token:
-            raise RuntimeError(
-                "The CSRF response did not contain csrf_token."
-            )
-
-        return csrf_token
+    def _list(self, resource):
+        with self.client.get(
+            f"{self.base_path}/{resource}/",
+            name=f"GET /api/organizations/:slug/{resource}/",
+            catch_response=True,
+        ) as response:
+            self._read_json(response, list)
 
     @task(5)
     def list_my_requests(self):
-        with self.client.get(
-            (
-                f"/api/organizations/"
-                f"{self.organization_slug}/requests/"
-            ),
-            name="GET /api/organizations/:slug/requests/",
-            catch_response=True,
-        ) as response:
-            if response.status_code != 200:
-                response.failure(
-                    f"Expected HTTP 200, received "
-                    f"{response.status_code}."
-                )
-                return
+        self._list("requests")
 
-            try:
-                response_data = response.json()
-            except ValueError:
-                response.failure(
-                    "My Requests did not return valid JSON."
-                )
-                return
-
-            if not isinstance(response_data, list):
-                response.failure(
-                    "My Requests did not return a JSON list."
-                )
-    @task(4)
+    @task(3)
     def list_services(self):
-        with self.client.get(
-            (
-                f"/api/organizations/"
-                f"{self.organization_slug}/services/"
-            ),
-            name="GET /api/organizations/:slug/services/",
-            catch_response=True,
-        ) as response:
-            if response.status_code != 200:
-                response.failure(
-                    f"Expected HTTP 200, received "
-                    f"{response.status_code}."
-                )
-                return
+        self._list("services")
 
-            try:
-                response_data = response.json()
-            except ValueError:
-                response.failure(
-                    "The service catalogue did not return valid JSON."
-                )
-                return
-
-            if not isinstance(response_data, list):
-                response.failure(
-                    "The service catalogue did not return a JSON list."
-                )
     @tag("routing")
-    @task
+    @task(2)
     def submit_request(self):
         title, description = random.choice([
             (
@@ -154,20 +154,17 @@ class RightQueueRequester(HttpUser):
         ])
 
         with self.client.post(
-            f"/api/organizations/{self.organization_slug}/requests/",
+            f"{self.base_path}/requests/",
             json={"title": title, "description": description},
             headers={"X-CSRFToken": self.csrf_token},
             name="POST /requests/ — submission and routing",
             catch_response=True,
         ) as response:
-            if response.status_code != 201:
-                response.failure(f"Expected 201, got {response.status_code}")
+            data = self._read_json(response, dict, status=201)
+            if data is None:
                 return
-
-            try:
-                data = response.json()
-            except ValueError:
-                response.failure("Response is not valid JSON")
+            if not data.get("reference") or data.get("title") != title:
+                response.failure("Missing ticket reference or incorrect title.")
                 return
 
             status = data.get("current_status")

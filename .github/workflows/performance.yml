@@ -1,0 +1,43 @@
+name: Performance tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Locust workload
+        type: choice
+        required: true
+        default: baseline
+        options: [smoke, baseline, load, soak]
+      dataset:
+        description: Synthetic dataset
+        type: choice
+        required: true
+        default: small
+        options: [small, medium, large]
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run isolated performance test
+        shell: pwsh
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          DATASET: ${{ inputs.dataset }}
+        run: ./performance/run-performance.ps1 -Test $env:SCENARIO -Dataset $env:DATASET
+
+      - name: Upload Locust reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locust-${{ inputs.scenario }}-${{ inputs.dataset }}
+          path: performance/results/
+          retention-days: 14
+          if-no-files-found: warn

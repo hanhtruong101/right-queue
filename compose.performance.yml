@@ -1,0 +1,73 @@
+name: rightqueue-performance
+
+# Disposable local credentials only. Do not import the host database URL.
+x-workload: &workload
+  PERF_PROFILE: ${PERF_PROFILE:-small}
+  LOAD_TEST_PASSWORD: local-performance-fixture
+
+services:
+  db:
+    image: postgres:18
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    environment:
+      POSTGRES_DB: rightqueue_performance
+      POSTGRES_USER: performance
+      POSTGRES_PASSWORD: local-performance-db
+    volumes:
+      - data:/var/lib/postgresql
+    networks:
+      default:
+        aliases: [api]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "performance", "-d", "rightqueue_performance"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ./backend
+    # The seed guard requires a loopback connection. Gunicorn is reachable as api:8000.
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *workload
+      DJANGO_SETTINGS_MODULE: config.settings_performance
+      DJANGO_SECRET_KEY: local-only-disposable-performance-key
+      DJANGO_ALLOWED_HOSTS: api,localhost,127.0.0.1
+      DATABASE_URL: postgresql://performance:local-performance-db@127.0.0.1:5432/rightqueue_performance
+      ROUTING_ML_CONFIG: '{}'
+      WEB_CONCURRENCY: "2"
+    volumes:
+      - ./performance/settings_performance.py:/app/config/settings_performance.py:ro
+    command:
+      - sh
+      - -ec
+      - |
+        python manage.py migrate --noinput
+        python manage.py seed_performance --size "$${PERF_PROFILE}"
+        exec gunicorn --config gunicorn.conf.py config.wsgi:application
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/auth/csrf/', timeout=3)"]
+      start_period: 90m
+      start_interval: 5s
+      interval: 30s
+      timeout: 5s
+      retries: 5
+
+  locust:
+    build: ./performance
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      <<: *workload
+      LOCUST_HOST: http://api:8000
+    ports:
+      - "127.0.0.1:8089:8089"
+    volumes:
+      - ./performance/results:/results
+
+volumes:
+  data:

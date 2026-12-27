@@ -24,9 +24,7 @@ foreach ($line in Get-Content -LiteralPath $environmentFile) {
 
 $requiredVariables = @(
     "DATABASE_URL",
-    "LOAD_TEST_USERNAME",
     "LOAD_TEST_PASSWORD",
-    "ORGANIZATION_SLUG",
     "LOCUST_HOST"
 )
 
@@ -44,7 +42,5 @@ if ($env:DATABASE_URL -notmatch "/rightqueue_performance(?:\?|$)") {
 
 Write-Host "Performance environment loaded."
 Write-Host "Database: rightqueue_performance"
-Write-Host "Test user: $env:LOAD_TEST_USERNAME"
-Write-Host "Organization: $env:ORGANIZATION_SLUG"
 Write-Host "Target: $env:LOCUST_HOST"
 Write-Host "Passwords are loaded but are not displayed."
