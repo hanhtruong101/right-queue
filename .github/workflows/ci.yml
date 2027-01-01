@@ -95,6 +95,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
+      - name: Lint Python with Ruff
+        run: python -m ruff check . ../routing_service
+
       - name: Check Django configuration
         run: python manage.py check
 
@@ -108,8 +111,8 @@ jobs:
       - name: Report Django application coverage
         if: always() && steps.django_tests.outcome != 'skipped'
         run: |
+          python -m coverage html --fail-under=0
           python -m coverage report
-          python -m coverage html
 
       - name: Upload backend coverage
         if: always() && steps.django_tests.outcome != 'skipped'

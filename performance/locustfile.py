@@ -9,6 +9,9 @@ from locust import HttpUser, between, events, tag, task
 from locust.exception import StopTest, StopUser
 from locust.runners import LocalRunner
 
+if os.getenv("PERF_SCENARIO") in ("stress", "spike", "capacity"):
+    from capacity_shape import CapacityShape as CapacityShape
+
 
 # Organization count and accounts per organization from seed_performance.
 PROFILES = {"small": (1, 100), "medium": (5, 200), "large": (10, 500)}
@@ -42,6 +45,7 @@ def prepare_accounts(environment, **kwargs):
 class RightQueueRequester(HttpUser):
     wait_time = between(1, 3)
     account = None
+    request_options = {"timeout": 10} if os.getenv("PERF_SCENARIO") == "capacity" else {}
 
     def on_start(self):
         if not accounts:
@@ -57,7 +61,7 @@ class RightQueueRequester(HttpUser):
             json={"username": username, "password": os.environ["LOAD_TEST_PASSWORD"]},
             headers={"X-CSRFToken": token},
             name="POST /api/auth/login/",
-            catch_response=True,
+            catch_response=True, **self.request_options,
         ) as response:
             user = self._read_json(response, dict)
             if user is None:
@@ -101,7 +105,7 @@ class RightQueueRequester(HttpUser):
 
     def _get_csrf_token(self):
         with self.client.get(
-            "/api/auth/csrf/", name="GET /api/auth/csrf/", catch_response=True,
+            "/api/auth/csrf/", name="GET /api/auth/csrf/", catch_response=True, **self.request_options,
         ) as response:
             data = self._read_json(response, dict)
             if data is None:
@@ -115,7 +119,7 @@ class RightQueueRequester(HttpUser):
         with self.client.get(
             f"{self.base_path}/{resource}/",
             name=f"GET /api/organizations/:slug/{resource}/",
-            catch_response=True,
+            catch_response=True, **self.request_options,
         ) as response:
             self._read_json(response, list)
 
@@ -158,7 +162,7 @@ class RightQueueRequester(HttpUser):
             json={"title": title, "description": description},
             headers={"X-CSRFToken": self.csrf_token},
             name="POST /requests/ — submission and routing",
-            catch_response=True,
+            catch_response=True, **self.request_options,
         ) as response:
             data = self._read_json(response, dict, status=201)
             if data is None:

@@ -4,5 +4,5 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /load
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY locustfile.py .
+COPY locustfile.py capacity_shape.py .
 ENTRYPOINT ["locust", "-f", "locustfile.py"]

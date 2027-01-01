@@ -8,9 +8,9 @@ on:
         type: choice
         required: true
         default: baseline
-        options: [smoke, baseline, load, soak]
+        options: [smoke, baseline, load, soak, stress, spike, capacity]
       dataset:
-        description: Synthetic dataset
+        description: Synthetic dataset (select medium for capacity)
         type: choice
         required: true
         default: small
