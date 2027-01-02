@@ -126,7 +126,7 @@ jobs:
         run: docker build --tag rightqueue-backend:${{ github.sha }} .
 
   e2e:
-    name: Playwright E2E (Docker Compose)
+    name: Playwright E2E with docker compose
     needs: [frontend, backend]
     runs-on: ubuntu-latest
     timeout-minutes: 30
